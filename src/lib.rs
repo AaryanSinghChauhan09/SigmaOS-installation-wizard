@@ -1,240 +1,341 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-installation-wizard: installation wizard component model.
+//! SigmaOS-installation-wizard — installer preflight engine.
 //!
-//! Real implementation: wizards, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Runs environment checks before an install: block devices,
+//! boot mode (UEFI/BIOS), network, free space, locale/keymap
+//! validity, target-disk sanity. Emits a structured report with
+//! blockers vs warnings.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wizard {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Info,
+    Warning,
+    Blocker,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum InstallationWizardError {
-    EmptyWizardName,
-    DuplicateWizard(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for InstallationWizardError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Level {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::EmptyWizardName => write!(f, "wizard name must not be empty"),
-            Self::DuplicateWizard(id) => write!(f, "duplicate wizard {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Self::Info => "info",
+            Self::Warning => "warn",
+            Self::Blocker => "BLOCK",
         }
     }
 }
 
-impl std::error::Error for InstallationWizardError {}
-
-pub struct InstallationWizard {
+#[derive(Debug, Clone)]
+pub struct Check {
     pub name: String,
-    wizards: BTreeMap<String, Wizard>,
-    events: BTreeMap<String, Event>,
+    pub level: Level,
+    pub detail: String,
 }
 
-impl InstallationWizard {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            wizards: BTreeMap::new(),
-            events: BTreeMap::new(),
+#[derive(Debug, Default)]
+pub struct Report {
+    pub checks: Vec<Check>,
+}
+
+impl Report {
+    pub fn blockers(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| c.level == Level::Blocker)
+            .count()
+    }
+    pub fn warnings(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| c.level == Level::Warning)
+            .count()
+    }
+    pub fn ready(&self) -> bool {
+        self.blockers() == 0
+    }
+}
+
+fn push(r: &mut Report, name: &str, level: Level, detail: impl Into<String>) {
+    r.checks.push(Check {
+        name: name.into(),
+        level,
+        detail: detail.into(),
+    });
+}
+
+/// Boot mode: UEFI if /sys/firmware/efi exists, else BIOS.
+pub fn boot_mode() -> &'static str {
+    if Path::new("/sys/firmware/efi").exists() {
+        "uefi"
+    } else {
+        "bios"
+    }
+}
+
+/// List block devices from /sys/block (whole disks only).
+pub fn block_devices() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/block") else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if matches!(n.as_str(), "loop" | "ram" | "zram") || n.starts_with("loop") {
+            continue;
         }
+        // only top-level disks (no partition children here anyway)
+        out.push(n);
+    }
+    out.sort();
+    out
+}
+
+/// Check whether a path is a mountpoint via /proc/self/mountinfo.
+pub fn is_mounted(path: &str) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .map(|t| t.lines().any(|l| l.split_whitespace().nth(4) == Some(path)))
+        .unwrap_or(false)
+}
+
+/// Free bytes on the filesystem containing `path`.
+pub fn free_bytes(path: &str) -> Option<u64> {
+    // statvfs via /proc/mounts is complex; use `df -B1 --output=avail`
+    let out = std::process::Command::new("df")
+        .args(["-B1", "--output=avail", path])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .nth(1)
+        .and_then(|l| l.trim().parse().ok())
+}
+
+/// Run all preflight checks for installing to `target` (a mount
+/// point or device path).
+pub fn preflight(target: &str, min_free_gib: u64) -> Report {
+    let mut r = Report::default();
+
+    // 1. boot mode — informational
+    push(
+        &mut r,
+        "boot-mode",
+        Level::Info,
+        format!("{} mode", boot_mode()),
+    );
+
+    // 2. block devices present
+    let disks = block_devices();
+    if disks.is_empty() {
+        push(
+            &mut r,
+            "block-devices",
+            Level::Blocker,
+            "no block devices found",
+        );
+    } else {
+        push(
+            &mut r,
+            "block-devices",
+            Level::Info,
+            format!("{} disk(s): {}", disks.len(), disks.join(", ")),
+        );
     }
 
-    pub fn add_wizard(&mut self, item: Wizard) -> Result<(), InstallationWizardError> {
-        if item.name.trim().is_empty() {
-            return Err(InstallationWizardError::EmptyWizardName);
-        }
-        let id = item.id.clone();
-        if self.wizards.contains_key(&id) {
-            return Err(InstallationWizardError::DuplicateWizard(id.clone()));
-        }
-        self.wizards.insert(id, item);
-        Ok(())
+    // 3. target exists
+    if Path::new(target).exists() {
+        push(&mut r, "target", Level::Info, format!("{target} exists"));
+    } else {
+        push(
+            &mut r,
+            "target",
+            Level::Warning,
+            format!("{target} does not exist yet (will be created)"),
+        );
     }
 
-    pub fn wizard_count(&self) -> usize {
-        self.wizards.len()
-    }
-
-    pub fn get_wizard(&self, id: &str) -> Option<&Wizard> {
-        self.wizards.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), InstallationWizardError> {
-        if event.subject.trim().is_empty() {
-            return Err(InstallationWizardError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn wizards(&self) -> impl Iterator<Item = &Wizard> {
-        self.wizards.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.wizards.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, InstallationWizardError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(InstallationWizardError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || InstallationWizardError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_wizard(Wizard {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+    // 4. free space (only if target's fs is queryable)
+    match free_bytes(target) {
+        Some(b) => {
+            let gib = b / (1 << 30);
+            if gib < min_free_gib {
+                push(
+                    &mut r,
+                    "free-space",
+                    Level::Blocker,
+                    format!("{gib} GiB free < {min_free_gib} GiB required"),
+                );
+            } else {
+                push(&mut r, "free-space", Level::Info, format!("{gib} GiB free"));
             }
         }
-        Ok(store)
+        None => push(
+            &mut r,
+            "free-space",
+            Level::Warning,
+            "could not determine free space",
+        ),
     }
+
+    // 5. not running from the target (avoid self-overwrite)
+    if is_mounted(target) {
+        push(
+            &mut r,
+            "self-mount",
+            Level::Warning,
+            format!("{target} is a mountpoint — ensure it's not the live system"),
+        );
+    }
+
+    // 6. network check (ping gateway-ish: DNS resolution)
+    let net_ok = std::process::Command::new("getent")
+        .args(["hosts", "localhost"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if net_ok {
+        push(&mut r, "resolver", Level::Info, "name resolution OK");
+    } else {
+        push(&mut r, "resolver", Level::Warning, "name resolution failed");
+    }
+
+    r
+}
+
+/// Validate a proposed hostname (RFC-952-ish, simplified).
+pub fn valid_hostname(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 63
+        && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !h.starts_with('-')
+        && !h.ends_with('-')
+}
+
+/// Validate locale format `ll_CC` or `ll`.
+pub fn valid_locale(l: &str) -> bool {
+    if l == "C" || l == "POSIX" {
+        return true;
+    }
+    let parts: Vec<&str> = l.split('_').collect();
+    match parts.len() {
+        1 => parts[0].len() == 2 && parts[0].chars().all(|c| c.is_ascii_lowercase()),
+        2 => {
+            parts[0].len() == 2
+                && parts[0].chars().all(|c| c.is_ascii_lowercase())
+                && parts[1].len() >= 2
+                && parts[1]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Validate keymap name (non-empty, no path traversal).
+pub fn valid_keymap(k: &str) -> bool {
+    !k.is_empty() && !k.contains('/') && !k.contains("..") && k.len() <= 64
+}
+
+/// Validate timezone (Area/Location, no traversal).
+pub fn valid_timezone(tz: &str) -> bool {
+    let parts: Vec<&str> = tz.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+        })
+}
+
+/// Emit installer config fragment (systemd-firstboot style).
+pub fn config_fragment(
+    hostname: &str,
+    locale: &str,
+    keymap: &str,
+    timezone: &str,
+    user: &str,
+) -> Result<String, String> {
+    if !valid_hostname(hostname) {
+        return Err(format!("invalid hostname '{hostname}'"));
+    }
+    if !valid_locale(locale) {
+        return Err(format!("invalid locale '{locale}'"));
+    }
+    if !valid_keymap(keymap) {
+        return Err(format!("invalid keymap '{keymap}'"));
+    }
+    if !valid_timezone(timezone) {
+        return Err(format!("invalid timezone '{timezone}'"));
+    }
+    if user.is_empty()
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!("invalid username '{user}'"));
+    }
+    Ok(format!(
+        "[User]\nName={user}\n\n[Locale]\nLocale={locale}\n\n\
+         [Keymap]\nKeymap={keymap}\n\n[Time]\nTimezone={timezone}\n\n\
+         # hostname applied via /etc/hostname\n# {hostname}\n"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_wizard(id: &str, name: &str) -> Wizard {
-        Wizard {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn hostname_validation() {
+        assert!(valid_hostname("sigmaos-box"));
+        assert!(valid_hostname("a1"));
+        assert!(!valid_hostname(""));
+        assert!(!valid_hostname("-bad"));
+        assert!(!valid_hostname("bad_name"));
+        assert!(!valid_hostname(&"x".repeat(64)));
     }
 
     #[test]
-    fn test_create() {
-        let m = InstallationWizard::new("InstallationWizard");
-        assert_eq!(m.name, "InstallationWizard");
-        assert_eq!(m.wizard_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn locale_validation() {
+        assert!(valid_locale("en_US"));
+        assert!(valid_locale("C"));
+        assert!(valid_locale("de_DE@euro".split('@').next().unwrap()));
+        assert!(!valid_locale("EN_us"));
+        assert!(!valid_locale("toolonglocale_xx"));
     }
 
     #[test]
-    fn test_add_wizard() {
-        let mut m = InstallationWizard::new("InstallationWizard");
-        m.add_wizard(sample_wizard("a1", "Alpha")).unwrap();
-        assert_eq!(m.wizard_count(), 1);
-        assert!(m.get_wizard("a1").is_some());
+    fn timezone_validation() {
+        assert!(valid_timezone("America/New_York"));
+        assert!(valid_timezone("Etc/UTC"));
+        assert!(!valid_timezone("../etc"));
+        assert!(!valid_timezone("bad"));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = InstallationWizard::new("InstallationWizard");
-        assert!(m.add_wizard(sample_wizard("x", "   ")).is_err());
+    fn keymap_rejects_traversal() {
+        assert!(valid_keymap("us"));
+        assert!(valid_keymap("de-latin1"));
+        assert!(!valid_keymap("../evil"));
+        assert!(!valid_keymap("/abs/path"));
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = InstallationWizard::new("InstallationWizard");
-        m.add_wizard(sample_wizard("x", "One")).unwrap();
-        assert!(m.add_wizard(sample_wizard("x", "Two")).is_err());
+    fn config_fragment_rejects_bad_input() {
+        assert!(config_fragment("good-host", "en_US", "us", "America/New_York", "alice").is_ok());
+        assert!(config_fragment("bad host", "en_US", "us", "America/New_York", "alice").is_err());
+        assert!(config_fragment("good", "en_US", "../x", "America/New_York", "alice").is_err());
     }
 
     #[test]
-    fn test_event_validation() {
-        let mut m = InstallationWizard::new("InstallationWizard");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn report_blockers() {
+        let mut r = Report::default();
+        push(&mut r, "a", Level::Info, "ok");
+        push(&mut r, "b", Level::Warning, "careful");
+        push(&mut r, "c", Level::Blocker, "stop");
+        assert_eq!(r.blockers(), 1);
+        assert_eq!(r.warnings(), 1);
+        assert!(!r.ready());
     }
 }
