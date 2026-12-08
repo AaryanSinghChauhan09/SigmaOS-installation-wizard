@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-installation-wizard — installer preflight engine.
 //!
 //! Runs environment checks before an install: block devices,
