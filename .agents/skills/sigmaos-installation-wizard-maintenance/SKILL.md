@@ -1,6 +1,6 @@
 ---
 name: sigmaos-installation-wizard-maintenance
-description: Maintain SigmaOS-installation-wizard (system): Installation Wizard
+description: "Maintain SigmaOS-installation-wizard (system): Installation Wizard"
 ---
 
 # SigmaOS-installation-wizard Maintenance & Parity Skill
