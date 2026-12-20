@@ -57,6 +57,13 @@ Architectural and reliability patterns inspired by mature open-source components
 - [ ] Replace `$comp` template placeholders in `wiki/` and sync to the SigmaOS GitHub Wiki.
 - [ ] Deliver declared next milestone: Hardware and runtime integration.
 
+### 4.1a Debian-Edition Readiness
+
+- [ ] Wizard flows must cover the Debian-edition path: live session ->
+      install -> first-boot (`sigmaos-debian-extras` overlay activation).
+- [ ] Every destructive step behind confirmation; unattended mode must map
+      cleanly onto the d-i preseed answers.
+
 ### 4.2 Architecture & Feature Roadmap (Package Management, Build Systems & ISO/Installer)
 
 1. Implement atomic, lockfile-guarded transactions with pre/post-transaction hooks and rollback snapshots (pacman/Nix pattern).
