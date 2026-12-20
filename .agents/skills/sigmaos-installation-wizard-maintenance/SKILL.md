@@ -45,8 +45,11 @@ Use this skill whenever modifying `SigmaOS-installation-wizard` code, tests, man
 ### 3.2 Component-Specific Rules
 
 ### Component-Specific Rules
-<Add domain-specific rules for this component's area of operation.>
-
+- Wizard flows must cover the Debian-edition path end to end: live session
+  -> install -> first-boot `sigmaos-debian-extras` overlay activation.
+- Every destructive step requires explicit user confirmation; unattended
+  mode must map 1:1 onto d-i preseed answers.
+- GUI and CLI paths must share the same core logic (interface segregation).
 
 ### 3.3 Build & Test Commands
 
