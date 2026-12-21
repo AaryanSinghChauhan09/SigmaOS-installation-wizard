@@ -7,7 +7,7 @@ description = "Installation Wizard"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-installation-wizard"]
 depends_on = []
 
 [maturity]
