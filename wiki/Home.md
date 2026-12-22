@@ -1,10 +1,10 @@
 # SigmaOS-installation-wizard
 
-Installation Wizard
+Installer preflight engine.
 
 ## Overview
 
-`SigmaOS-installation-wizard` — Installation Wizard. It follows the fleet-wide
+`SigmaOS-installation-wizard` — Installer preflight engine.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

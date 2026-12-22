@@ -1,6 +1,6 @@
 # SigmaOS-installation-wizard Component Wiki
 
-Installation Wizard
+Installer preflight engine.
 
 ## Component contract
 

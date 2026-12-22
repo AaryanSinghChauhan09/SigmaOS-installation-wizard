@@ -1,6 +1,6 @@
 # SigmaOS-installation-wizard
 
-- **Description:** Installation Wizard
+- **Description:** Installer preflight engine.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~408 non-empty LOC
 - **Tests:** `tests/` present

@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Installation Wizard
+- **Description:** Installer preflight engine.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-installation-wizard` · Version `0.1.0` · Kind `installer` · Category `Installer`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

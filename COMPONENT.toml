@@ -3,7 +3,7 @@ name = "SigmaOS-installation-wizard"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Installation Wizard"
+description = "Installer preflight engine."
 upstream = []
 
 [contract]
