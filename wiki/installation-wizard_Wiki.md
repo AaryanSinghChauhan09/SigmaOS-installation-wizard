@@ -4,7 +4,7 @@ Installation Wizard
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-installation-wizard`
 - **Maturity:** Implemented
 - **Language:** rust
 
